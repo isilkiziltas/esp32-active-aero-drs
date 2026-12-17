@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="tr" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Aktif Aerodinamik Kanat Simülatörü | ESP32 + MG996R</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter & JetBrains Mono -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    },
+                    colors: {
+                        carbon: '#080b10',
+                        panel: '#111622',
+                        pcb: '#0c3b2e',
+                        pcbEdge: '#15614c',
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body {
+            background-color: #080b10;
+            color: #e2e8f0;
+            font-family: 'Inter', sans-serif;
+            overflow-x: hidden;
+        }
+        /* Özel kaydırıcı (slider) stili */
+        input[type=range] {
+            -webkit-appearance: none;
+            background: transparent;
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            height: 8px;
+            border-radius: 999px;
+            background: linear-gradient(90deg, #10b981 0%, #38bdf8 55%, #ef4444 100%);
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 22px;
+            width: 22px;
+            border-radius: 50%;
+            background: #f8fafc;
+            border: 3px solid #38bdf8;
+            margin-top: -7px;
+            cursor: pointer;
+            box-shadow: 0 0 12px rgba(56, 189, 248, 0.75);
+            transition: transform 0.12s ease;
+        }
+        input[type=range]::-webkit-slider-thumb:hover {
+            transform: scale(1.12);
+        }
+        /* OLED ekran efekti */
+        .oled-screen {
+            background: #020617;
+            box-shadow: inset 0 0 14px rgba(0, 0, 0, 0.95), 0 0 10px rgba(56, 189, 248, 0.22);
+            border: 2px solid #334155;
+        }
+        .oled-yellow { color: #facc15; text-shadow: 0 0 6px rgba(250, 204, 21, 0.5); }
+        .oled-blue { color: #38bdf8; text-shadow: 0 0 6px rgba(56, 189, 248, 0.5); }
+        /* LED parlama efektleri */
+        .led-red-on {
+            background: #ef4444;
+            box-shadow: 0 0 14px #ef4444, 0 0 28px rgba(239, 68, 68, 0.75), inset 0 2px 4px rgba(255,255,255,0.65);
+        }
+        .led-green-on {
+            background: #22c55e;
+            box-shadow: 0 0 14px #22c55e, 0 0 28px rgba(34, 197, 94, 0.75), inset 0 2px 4px rgba(255,255,255,0.65);
+        }
+        .led-off {
+            background: #1e293b;
+            box-shadow: inset 0 2px 4px rgba(0,0,0,0.65);
+        }
+        /* Pertinaks delikli desen */
+        .perfboard-bg {
+            background-color: #0d4635;
+            background-image: radial-gradient(#cbd5e1 1.15px, transparent 1.15px);
+            background-size: 12px 12px;
+        }
+        /* Buton basma efekti */
+        .console-btn {
+            transition: all 0.14s ease;
+        }
+        .console-btn:active {
+            transform: scale(0.96);
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between p-3 sm:p-5">
+
+    <!-- Üst Başlık ve Canlı Güç Durumu -->
+    <header class="max-w-7xl w-full mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-4 bg-panel border border-slate-800 rounded-2xl p-4 shadow-xl">
+        <div>
+            <div class="flex flex-wrap items-center gap-2.5">
+                <span class="inline-flex h-3 w-3 rounded-full bg-emerald-400 animate-pulse"></span>
+                <h1 class="text-lg sm:text-xl font-bold tracking-tight text-white">Aktif Aerodinamik Kanat Simülatörü</h1>
+                <span class="text-xs font-mono bg-slate-800 text-sky-400 px-2.5 py-0.5 rounded-full border border-slate-700">F1 / DRS • ESP32 + MG996R</span>
+            </div>
+            <p class="text-xs sm:text-sm text-slate-400 mt-1">Kuğu boynu dikme kinematiği, 100×50 mm pertinaks kontrol kartı, canlı 0.96" I2C OLED ve telemetri</p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 text-xs font-mono">
+            <button id="btn-voltage-toggle" class="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 border border-slate-700 px-3 py-1.5 rounded-xl transition cursor-pointer" title="LM2596 çıkış voltajını 5.0V / 6.0V değiştir">
+                <span class="text-slate-400">LM2596:</span>
+                <span class="text-amber-400 font-semibold" id="hdr-voltage">6.0 V DC</span>
+            </button>
+            <div class="flex items-center gap-2 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-xl">
+                <span class="text-slate-400">PWM (GPIO18):</span>
+                <span class="text-sky-400 font-semibold" id="hdr-pwm">1500 µs</span>
+            </div>
+            <button id="btn-toggle-pins" class="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3 py-1.5 rounded-xl transition cursor-pointer">
+                Pin Tablosu
+            </button>
+        </div>
+    </header>
+
+    <!-- Ana İçerik Grid -->
+    <main class="max-w-7xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1">
+
+        <!-- 1. SOL PANEL: Yan Profilden Animasyonlu Mekanik Görünüm -->
+        <section class="lg:col-span-6 bg-panel border border-slate-800 rounded-2xl p-4 flex flex-col justify-between shadow-xl">
+            <div class="flex items-center justify-between mb-2">
+                <h2 class="text-sm font-semibold text-slate-200 flex items-center gap-2">
+                    <span class="w-2 h-2 rounded-full bg-sky-400"></span>
+                    Yan Profil Mekanik Görünüm (Swan-Neck Pylon)
+                </h2>
+                <span id="wing-mode-badge" class="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/40">
+                    OTOMATİK
+                </span>
+            </div>
+
+            <!-- Responsive SVG Kinematik Sahne -->
+            <div class="relative w-full bg-slate-950 border border-slate-800/80 rounded-xl overflow-hidden flex items-center justify-center" style="min-height: 295px;">
+                <svg id="aero-svg" viewBox="0 0 540 310" class="w-full h-auto max-h-[340px]">
+                    <defs>
+                        <linearGradient id="wingGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                            <stop offset="0%" style="stop-color:#475569;stop-opacity:1" />
+                            <stop offset="50%" style="stop-color:#64748b;stop-opacity:1" />
+                            <stop offset="100%" style="stop-color:#1e293b;stop-opacity:1" />
+                        </linearGradient>
+                        <linearGradient id="pylonGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                            <stop offset="0%" style="stop-color:#475569;stop-opacity:1" />
+                            <stop offset="100%" style="stop-color:#1e293b;stop-opacity:1" />
+                        </linearGradient>
+                    </defs>
+
+                    <!-- Rüzgar / Hava Akışı Çizgileri -->
+                    <g id="airflow-lines" opacity="0.45">
+                        <line x1="15" y1="62" x2="155" y2="62" stroke="#38bdf8" stroke-width="1.6" stroke-dasharray="18 14" stroke-linecap="round"/>
+                        <line x1="50" y1="92" x2="195" y2="92" stroke="#38bdf8" stroke-width="1.6" stroke-dasharray="22 16" stroke-linecap="round"/>
+                        <line x1="10" y1="126" x2="135" y2="126" stroke="#38bdf8" stroke-width="1.4" stroke-dasharray="16 12" stroke-linecap="round"/>
+                        <line x1="340" y1="74" x2="520" y2="74" stroke="#38bdf8" stroke-width="1.6" stroke-dasharray="20 14" stroke-linecap="round"/>
+                        <line x1="370" y1="114" x2="525" y2="114" stroke="#38bdf8" stroke-width="1.6" stroke-dasharray="24 18" stroke-linecap="round"/>
+                    </g>
+
+                    <!-- Taban / Base Cockpit + Alt Hazne -->
+                    <rect x="65" y="246" width="410" height="44" rx="10" fill="#1e293b" stroke="#334155" stroke-width="2"/>
+                    <rect x="75" y="256" width="390" height="24" rx="6" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+                    <text x="90" y="272" fill="#64748b" font-family="JetBrains Mono" font-size="10">BASE_COCKPIT + ALT HAZNE (ESP32 &amp; LM2596)</text>
+
+                    <!-- Eğimli Ön Kontrol Paneli -->
+                    <polygon points="75,246 135,246 135,222 86,238" fill="#334155" stroke="#475569" stroke-width="1.5"/>
+
+                    <!-- MG996R Metal Dişli Servo -->
+                    <rect x="242" y="220" width="56" height="32" rx="4" fill="#0f172a" stroke="#64748b" stroke-width="2"/>
+                    <rect x="234" y="232" width="72" height="6" rx="2" fill="#334155"/>
+                    <text x="270" y="243" text-anchor="middle" fill="#c084fc" font-family="JetBrains Mono" font-size="9" font-weight="bold">MG996R</text>
+                    <!-- Servo Çıkış Dişli Ekseni -->
+                    <circle cx="270" cy="218" r="7" fill="#94a3b8" stroke="#0f172a" stroke-width="2"/>
+
+                    <!-- Kuğu Boynu Dikme (Swan-Neck Pylon) -->
+                    <path d="M 192 246 C 188 185, 198 122, 232 98 C 242 91, 250 94, 246 105 C 222 128, 214 185, 216 246 Z"
+                          fill="url(#pylonGrad)" stroke="#64748b" stroke-width="1.5"/>
+                    <!-- İç 4.4x4.4 mm Kablo Kanalı -->
+                    <path d="M 204 246 C 201 186, 209 128, 238 103" fill="none" stroke="#f59e0b" stroke-width="1.8" stroke-dasharray="4 4" opacity="0.7"/>
+
+                    <!-- Ana Kanat (Main Wing) — Ön menteşe ekseni: (242, 102) -->
+                    <g id="wing-group" transform="rotate(-12, 242, 102)">
+                        <path d="M 206 102 C 225 84, 305 88, 368 99 C 340 107, 275 112, 224 109 C 212 108, 204 106, 206 102 Z"
+                              fill="url(#wingGrad)" stroke="#94a3b8" stroke-width="2"/>
+                        <path d="M 218 96 C 250 88, 305 90, 355 98" fill="none" stroke="#38bdf8" stroke-width="1.5" opacity="0.6"/>
+                        <!-- Kanat Altı M2 Mafsal Kulağı -->
+                        <rect x="290" y="106" width="16" height="16" rx="3" fill="#475569" stroke="#94a3b8" stroke-width="1.5"/>
+                        <circle id="wing-m2-hole" cx="298" cy="116" r="3.5" fill="#0f172a" stroke="#e2e8f0" stroke-width="1.5"/>
+                    </g>
+
+                    <!-- Sabit Menteşe + 10kΩ Açı Sensörü (Potansiyometre) -->
+                    <circle cx="242" cy="102" r="8.5" fill="#1e293b" stroke="#38bdf8" stroke-width="2.2"/>
+                    <circle cx="242" cy="102" r="3" fill="#f8fafc"/>
+                    <text x="142" y="84" fill="#38bdf8" font-family="JetBrains Mono" font-size="9" font-weight="600">10kΩ Açı Sensörü</text>
+                    <line x1="212" y1="88" x2="235" y2="98" stroke="#38bdf8" stroke-width="1.1" opacity="0.65"/>
+
+                    <!-- Hareketli Servo Kolu & M2 İtme Kolu (Pushrod) -->
+                    <line id="servo-horn-line" x1="270" y1="218" x2="298" y2="210" stroke="#e2e8f0" stroke-width="7" stroke-linecap="round"/>
+                    <line id="m2-pushrod-line" x1="298" y1="210" x2="298" y2="116" stroke="#94a3b8" stroke-width="4" stroke-linecap="round"/>
+                    <circle id="horn-joint-dot" cx="298" cy="210" r="4" fill="#38bdf8" stroke="#0f172a" stroke-width="1.5"/>
+                    <circle id="wing-joint-dot" cx="298" cy="116" r="4" fill="#facc15" stroke="#0f172a" stroke-width="1.5"/>
+
+                    <!-- Dinamik Açı Etiketi -->
+                    <text id="svg-angle-text" x="392" y="102" fill="#f8fafc" font-family="JetBrains Mono" font-size="16" font-weight="bold">12°</text>
+                    <text x="392" y="118" fill="#94a3b8" font-family="JetBrains Mono" font-size="9">Kanat Açısı</text>
+                </svg>
+            </div>
+
+            <!-- Kısa Durum Özeti -->
+            <div class="grid grid-cols-3 gap-2 mt-3 text-center font-mono text-xs">
+                <div class="bg-slate-900 border border-slate-800 rounded-xl p-2">
+                    <div class="text-[10px] text-slate-400">HEDEF AÇI</div>
+                    <div id="metric-target-angle" class="text-sm font-bold text-sky-400">12°</div>
+                </div>
+                <div class="bg-slate-900 border border-slate-800 rounded-xl p-2">
+                    <div class="text-[10px] text-slate-400">MOD</div>
+                    <div id="metric-control-mode" class="text-sm font-bold text-emerald-400">OTOMATİK</div>
+                </div>
+                <div class="bg-slate-900 border border-slate-800 rounded-xl p-2">
+                    <div class="text-[10px] text-slate-400">SENSÖR SAPMA</div>
+                    <div id="error-readout" class="text-sm font-bold text-amber-400">0°</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 2. SAĞ PANEL: 100x50 mm Delikli Plaket / Elektronik Durum Paneli -->
+        <section class="lg:col-span-6 bg-panel border border-slate-800 rounded-2xl p-4 flex flex-col justify-between shadow-xl">
+            <div class="flex items-center justify-between mb-2">
+                <h2 class="text-sm font-semibold text-slate-200 flex items-center gap-2">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                    100×50 mm Pertinaks Devre Kartı (Canlı)
+                </h2>
+                <span class="text-xs font-mono text-slate-400">Ortak GND • Ayrı Servo Besleme</span>
+            </div>
+
+            <div class="perfboard-bg relative w-full rounded-xl border-4 border-pcbEdge p-3 sm:p-4 shadow-inner grid grid-cols-12 gap-3 items-center" style="min-height: 295px;">
+                <!-- Sol: ESP32 DevKit -->
+                <div class="col-span-5 bg-slate-950 border-2 border-slate-700 rounded-lg p-2.5 flex flex-col justify-between h-full shadow-md">
+                    <div class="flex items-center justify-between border-b border-slate-800 pb-1 mb-2">
+                        <span class="text-[10px] font-mono font-bold text-slate-200">ESP32</span>
+                        <span class="h-2 w-2 rounded-full bg-red-500 shadow-[0_0_6px_#ef4444]" title="Güç LED'i"></span>
+                    </div>
+                    <div class="bg-gradient-to-br from-slate-200 to-slate-400 rounded p-2 text-center border border-slate-300 my-1">
+                        <div class="text-[9px] font-mono font-bold text-slate-900">ESP-WROOM-32</div>
+                        <div class="text-[8px] font-mono text-slate-700">XX5R69</div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-1 text-[8px] font-mono text-slate-400 mt-1">
+                        <span>G34: POT</span><span class="text-right">G18: SRV</span>
+                        <span>G35: SPD</span><span class="text-right">G21: SDA</span>
+                        <span>G25: BRK</span><span class="text-right">G22: SCL</span>
+                        <span>G26: DRS</span><span class="text-right text-red-400">G27: LED</span>
+                    </div>
+                    <div class="text-[8px] font-mono text-emerald-400 text-right mt-0.5">G14: LED</div>
+                    <div class="w-10 h-2.5 bg-slate-400 mx-auto rounded-b mt-1"></div>
+                </div>
+
+                <!-- Sağ: LM2596, LED'ler ve 0.96" I2C OLED Ekran -->
+                <div class="col-span-7 flex flex-col gap-3 h-full justify-between">
+                    <!-- LM2596 Voltaj Regülatörü -->
+                    <div class="bg-blue-950 border-2 border-blue-700 rounded-lg p-2.5 shadow-md">
+                        <div class="flex items-center justify-between mb-1">
+                            <span class="text-[10px] font-mono font-bold text-blue-100">LM2596 DC-DC</span>
+                            <span class="text-[9px] font-mono bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded border border-amber-500/40" id="pcb-lm-volt">OUT: 6.0V</span>
+                        </div>
+                        <div class="flex items-center justify-between text-[9px] font-mono text-blue-300">
+                            <div class="flex flex-col">
+                                <span class="text-slate-400">IN: 12V DC</span>
+                                <span class="text-amber-300">GND Ortak</span>
+                            </div>
+                            <div class="w-6 h-6 rounded-full bg-slate-800 border-2 border-slate-500 flex items-center justify-center text-[7px] text-slate-200">330</div>
+                            <div class="w-5 h-5 rounded bg-blue-600 border border-blue-300 flex items-center justify-center text-[7px] text-white" title="Ayar Trimpotu">VR</div>
+                        </div>
+                    </div>
+
+                    <!-- Durum LED'leri -->
+                    <div class="flex items-center justify-around bg-slate-900/75 border border-slate-700/80 rounded-lg py-2 px-3">
+                        <div class="flex items-center gap-2">
+                            <div id="pcb-led-red" class="w-4 h-4 rounded-full led-off border border-slate-600"></div>
+                            <div class="text-[9px] font-mono">
+                                <div class="text-slate-200 font-semibold">AIRBRAKE</div>
+                                <div class="text-slate-400">GPIO27 • 220Ω</div>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <div id="pcb-led-green" class="w-4 h-4 rounded-full led-off border border-slate-600"></div>
+                            <div class="text-[9px] font-mono">
+                                <div class="text-slate-200 font-semibold">DRS</div>
+                                <div class="text-slate-400">GPIO14 • 220Ω</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 4 Pinli 0.96" I2C OLED Ekran Simülasyonu -->
+                    <div class="bg-blue-950/90 border-2 border-sky-800 rounded-lg p-2 shadow-md">
+                        <div class="flex justify-center gap-3 text-[7px] font-mono text-sky-300 mb-1">
+                            <span>GND</span><span>VCC</span><span>SCL</span><span>SDA</span>
+                        </div>
+                        <div class="oled-screen rounded p-2 font-mono leading-tight">
+                            <div class="oled-yellow flex justify-between text-[11px] font-bold border-b border-yellow-500/30 pb-0.5 mb-1">
+                                <span id="oled-mode">AUTO AERO</span>
+                                <span id="oled-speed">120 km/h</span>
+                            </div>
+                            <div class="oled-blue text-[10px] space-y-0.5">
+                                <div class="flex justify-between">
+                                    <span>KANAT:</span><span id="oled-angle">12°</span>
+                                </div>
+                                <div class="flex justify-between">
+                                    <span>SERVO PWM:</span><span id="oled-servo">94° (1522µs)</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="flex items-center justify-between text-xs font-mono text-slate-400 mt-3 px-1">
+                <span>Durum: <strong id="circuit-status" class="text-emerald-400">Sistem Çalışıyor</strong></span>
+                <span>Servo Besleme: <strong id="servo-volt-text" class="text-amber-400">6.0V (Yüksek Tork)</strong></span>
+            </div>
+        </section>
+    </main>
+
+    <!-- 3. ÖN KONSOL KONTROLLERİ -->
+    <section class="max-w-7xl w-full mx-auto mt-4 bg-panel border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl">
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+
+            <!-- AIRBRAKE & DRS Butonları -->
+            <div class="md:col-span-4 flex items-center gap-3">
+                <button id="btn-airbrake" class="console-btn flex-1 bg-slate-900 hover:bg-red-950/60 border-2 border-red-600/80 rounded-xl p-3 flex flex-col items-center gap-1.5 cursor-pointer shadow-md">
+                    <span class="w-8 h-8 rounded-full bg-red-600 shadow-[0_0_12px_rgba(239,68,68,0.65)] border-2 border-red-300"></span>
+                    <span class="text-xs font-mono font-bold text-red-400">AIRBRAKE</span>
+                    <span class="text-[10px] text-slate-400">Fren • ~42°</span>
+                </button>
+
+                <button id="btn-drs" class="console-btn flex-1 bg-slate-900 hover:bg-emerald-950/60 border-2 border-emerald-600/80 rounded-xl p-3 flex flex-col items-center gap-1.5 cursor-pointer shadow-md">
+                    <span class="w-8 h-8 rounded-full bg-emerald-600 shadow-[0_0_12px_rgba(34,197,94,0.65)] border-2 border-emerald-300"></span>
+                    <span class="text-xs font-mono font-bold text-emerald-400">DRS</span>
+                    <span class="text-[10px] text-slate-400">Düşük Sürtünme • ~2°</span>
+                </button>
+            </div>
+
+            <!-- SPEED Potansiyometresi (0-320 km/h) -->
+            <div class="md:col-span-5 flex flex-col gap-2 bg-slate-900/70 border border-slate-800 rounded-xl p-3.5">
+                <div class="flex items-center justify-between text-xs font-mono">
+                    <label for="speed-slider" class="font-semibold text-slate-200">SPEED POTANSİYOMETRESİ (GPIO35)</label>
+                    <span id="speed-readout" class="text-sky-400 font-bold text-sm">120 km/h</span>
+                </div>
+                <input id="speed-slider" type="range" min="0" max="320" value="120" class="w-full">
+                <div class="flex justify-between text-[10px] font-mono text-slate-500">
+                    <span>0 km/h</span>
+                    <span>Oto Mod: Hıza Göre Açı</span>
+                    <span>320 km/h</span>
+                </div>
+            </div>
+
+            <!-- OTO / MANUEL Mod Geçişi -->
+            <div class="md:col-span-3 flex flex-col gap-2">
+                <button id="btn-auto" class="console-btn w-full bg-sky-600 hover:bg-sky-500 text-white font-mono text-xs font-bold py-2.5 px-4 rounded-xl cursor-pointer shadow">
+                    MOD: OTO (Hıza Duyarlı)
+                </button>
+                <div id="manual-angle-wrap" class="hidden flex items-center gap-2 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-xl">
+                    <span class="text-[10px] font-mono text-slate-400 whitespace-nowrap">Manuel Açı:</span>
+                    <input id="manual-angle-slider" type="range" min="2" max="42" value="12" class="w-full">
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- 4. ALT CANLI TEKNİK TELEMETRİ PANELİ -->
+    <section class="max-w-7xl w-full mx-auto mt-4 grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono">
+        <div class="bg-panel border border-slate-800 rounded-2xl p-3.5 shadow-lg">
+            <div class="text-[10px] text-slate-400 mb-1">KANAT AÇISI (°)</div>
+            <div id="tel-wing-angle" class="text-2xl font-bold text-white">12°</div>
+            <div class="text-[10px] text-sky-400 mt-0.5">Aralık: 2° – 42°</div>
+        </div>
+
+        <div class="bg-panel border border-slate-800 rounded-2xl p-3.5 shadow-lg">
+            <div class="text-[10px] text-slate-400 mb-1">SERVO PWM AÇISI (°)</div>
+            <div id="tel-servo-angle" class="text-2xl font-bold text-purple-400">94°</div>
+            <div id="tel-servo-us" class="text-[10px] text-slate-400 mt-0.5">1522 µs (MG996R)</div>
+        </div>
+
+        <div class="bg-panel border border-slate-800 rounded-2xl p-3.5 shadow-lg">
+            <div class="text-[10px] text-slate-400 mb-1">POTANSİYOMETRE ADC</div>
+            <div id="tel-adc" class="text-2xl font-bold text-amber-400">273</div>
+            <div class="text-[10px] text-slate-400 mt-0.5">10kΩ • 0 – 4095 (12-bit)</div>
+        </div>
+
+        <div class="bg-panel border border-slate-800 rounded-2xl p-3.5 shadow-lg flex flex-col justify-between">
+            <div class="flex items-center justify-between text-[10px] text-slate-400">
+                <span>BASTIRMA KUVVETİ</span>
+                <span id="tel-downforce-val" class="text-emerald-400 font-bold">184 N</span>
+            </div>
+            <div class="w-full h-3.5 bg-slate-900 rounded-full overflow-hidden border border-slate-700 my-1.5">
+                <div id="tel-downforce-bar" class="h-full bg-gradient-to-r from-emerald-500 via-sky-400 to-red-500 transition-all duration-150" style="width: 32%;"></div>
+            </div>
+            <div class="text-[10px] text-slate-500">Hız² × Kanat Hücum Açısı</div>
+        </div>
+    </section>
+
+    <!-- Açılır/Kapanır Pin Bağlantı Tablosu -->
+    <section id="pin-table-section" class="max-w-7xl w-full mx-auto mt-4 hidden bg-panel border border-slate-800 rounded-2xl p-4 shadow-xl overflow-x-auto">
+        <div class="flex items-center justify-between mb-3">
+            <h3 class="text-sm font-semibold text-slate-200">ESP32 &amp; LM2596 Pin Bağlantı Özeti</h3>
+            <span class="text-xs font-mono text-amber-400">Tüm GND hatları ortak birleştirilmeli!</span>
+        </div>
+        <table class="w-full text-left text-xs font-mono border-collapse">
+            <thead>
+                <tr class="border-b border-slate-700 text-slate-400">
+                    <th class="py-2 pr-4">Bileşen</th>
+                    <th class="py-2 pr-4">ESP32 Pini</th>
+                    <th class="py-2 pr-4">Besleme</th>
+                    <th class="py-2">Açıklama</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/70 text-slate-300">
+                <tr><td class="py-2 pr-4 text-purple-300 font-semibold">MG996R Servo</td><td class="py-2 pr-4">GPIO18 (PWM)</td><td class="py-2 pr-4 text-amber-300">LM2596 5–6V</td><td class="py-2">Harici güç + ortak GND</td></tr>
+                <tr><td class="py-2 pr-4 text-red-400 font-semibold">Kırmızı LED (AIRBRAKE)</td><td class="py-2 pr-4">GPIO27</td><td class="py-2 pr-4">3.3V (220Ω)</td><td class="py-2">Fren modunda yanar</td></tr>
+                <tr><td class="py-2 pr-4 text-emerald-400 font-semibold">Yeşil LED (DRS)</td><td class="py-2 pr-4">GPIO14</td><td class="py-2 pr-4">3.3V (220Ω)</td><td class="py-2">DRS açıkken yanar</td></tr>
+                <tr><td class="py-2 pr-4 text-sky-400 font-semibold">0.96" I2C OLED</td><td class="py-2 pr-4">SDA: GPIO21, SCL: GPIO22</td><td class="py-2 pr-4">3.3V / GND</td><td class="py-2">Mod, hız, açı ve PWM</td></tr>
+                <tr><td class="py-2 pr-4 text-amber-300 font-semibold">10kΩ Açı Sensörü</td><td class="py-2 pr-4">GPIO34 (ADC1)</td><td class="py-2 pr-4">3.3V / GND</td><td class="py-2">Kanat açısı geri bildirimi</td></tr>
+                <tr><td class="py-2 pr-4 font-semibold">SPEED Potansiyometresi</td><td class="py-2 pr-4">GPIO35 (ADC1)</td><td class="py-2 pr-4">3.3V / GND</td><td class="py-2">0–320 km/h hız ayarı</td></tr>
+                <tr><td class="py-2 pr-4 font-semibold">AIRBRAKE / DRS Buton</td><td class="py-2 pr-4">GPIO25 / GPIO26</td><td class="py-2 pr-4">GND (INPUT_PULLUP)</td><td class="py-2">Basıldığında LOW (0V)</td></tr>
+            </tbody>
+        </table>
+    </section>
+
+    <script>
+        // Sistem durum değişkenleri
+        let mode = 'AUTO'; // 'AUTO' | 'MANUAL' | 'AIRBRAKE' | 'DRS'
+        let isManualMode = false;
+        let speedKmh = 120;
+        let manualAngle = 12;
+        let targetAngle = 12;
+        let currentAngle = 12;
+        let lmVoltage = 6.0;
+
+        // DOM Referansları
+        const wingGroup = document.getElementById('wing-group');
+        const servoHornLine = document.getElementById('servo-horn-line');
+        const m2PushrodLine = document.getElementById('m2-pushrod-line');
+        const hornJointDot = document.getElementById('horn-joint-dot');
+        const wingJointDot = document.getElementById('wing-joint-dot');
+        const svgAngleText = document.getElementById('svg-angle-text');
+        const airflowLines = document.getElementById('airflow-lines');
+
+        const oledMode = document.getElementById('oled-mode');
+        const oledSpeed = document.getElementById('oled-speed');
+        const oledAngle = document.getElementById('oled-angle');
+        const oledServo = document.getElementById('oled-servo');
+
+        const pcbLedRed = document.getElementById('pcb-led-red');
+        const pcbLedGreen = document.getElementById('pcb-led-green');
+        const pcbLmVolt = document.getElementById('pcb-lm-volt');
+        const hdrVoltage = document.getElementById('hdr-voltage');
+        const hdrPwm = document.getElementById('hdr-pwm');
+        const servoVoltText = document.getElementById('servo-volt-text');
+
+        const wingModeBadge = document.getElementById('wing-mode-badge');
+        const metricTargetAngle = document.getElementById('metric-target-angle');
+        const metricControlMode = document.getElementById('metric-control-mode');
+        const errorReadout = document.getElementById('error-readout');
+
+        const telWingAngle = document.getElementById('tel-wing-angle');
+        const telServoAngle = document.getElementById('tel-servo-angle');
+        const telServoUs = document.getElementById('tel-servo-us');
+        const telAdc = document.getElementById('tel-adc');
+        const telDownforceVal = document.getElementById('tel-downforce-val');
+        const telDownforceBar = document.getElementById('tel-downforce-bar');
+
+        const speedSlider = document.getElementById('speed-slider');
+        const speedReadout = document.getElementById('speed-readout');
+        const btnAirbrake = document.getElementById('btn-airbrake');
+        const btnDrs = document.getElementById('btn-drs');
+        const btnAuto = document.getElementById('btn-auto');
+        const manualAngleWrap = document.getElementById('manual-angle-wrap');
+        const manualAngleSlider = document.getElementById('manual-angle-slider');
+        const btnVoltageToggle = document.getElementById('btn-voltage-toggle');
+        const btnTogglePins = document.getElementById('btn-toggle-pins');
+        const pinTableSection = document.getElementById('pin-table-section');
+
+        // Otomatik modda hıza göre kanat açısı
+        function computeAutoAngle(spd) {
+            if (spd < 60) return 24;
+            if (spd < 130) return 16;
+            if (spd < 210) return 10;
+            if (spd < 270) return 5;
+            return 2;
+        }
+
+        function updateUIState() {
+            if (mode === 'AIRBRAKE') {
+                targetAngle = 42;
+                wingModeBadge.textContent = 'AIRBRAKE';
+                wingModeBadge.className = 'text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-red-500/20 text-red-400 border border-red-500/40';
+                oledMode.textContent = 'AIRBRAKE';
+                metricControlMode.textContent = 'AIRBRAKE';
+                metricControlMode.className = 'text-sm font-bold text-red-400';
+                pcbLedRed.className = 'w-4 h-4 rounded-full led-red-on border border-red-300';
+                pcbLedGreen.className = 'w-4 h-4 rounded-full led-off border border-slate-600';
+            } else if (mode === 'DRS') {
+                targetAngle = 2;
+                wingModeBadge.textContent = 'DRS OPEN';
+                wingModeBadge.className = 'text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/40';
+                oledMode.textContent = 'DRS OPEN';
+                metricControlMode.textContent = 'DRS OPEN';
+                metricControlMode.className = 'text-sm font-bold text-emerald-400';
+                pcbLedRed.className = 'w-4 h-4 rounded-full led-off border border-slate-600';
+                pcbLedGreen.className = 'w-4 h-4 rounded-full led-green-on border border-emerald-300';
+            } else if (mode === 'MANUAL') {
+                targetAngle = manualAngle;
+                wingModeBadge.textContent = 'MANUEL';
+                wingModeBadge.className = 'text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40';
+                oledMode.textContent = 'MANUAL';
+                metricControlMode.textContent = 'MANUEL';
+                metricControlMode.className = 'text-sm font-bold text-amber-400';
+                pcbLedRed.className = 'w-4 h-4 rounded-full led-off border border-slate-600';
+                pcbLedGreen.className = 'w-4 h-4 rounded-full led-off border border-slate-600';
+            } else {
+                targetAngle = computeAutoAngle(speedKmh);
+                wingModeBadge.textContent = 'OTOMATİK';
+                wingModeBadge.className = 'text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/40';
+                oledMode.textContent = 'AUTO AERO';
+                metricControlMode.textContent = 'OTOMATİK';
+                metricControlMode.className = 'text-sm font-bold text-sky-400';
+                pcbLedRed.className = 'w-4 h-4 rounded-full led-off border border-slate-600';
+                pcbLedGreen.className = 'w-4 h-4 rounded-full led-off border border-slate-600';
+            }
+
+            speedReadout.textContent = `${speedKmh} km/h`;
+            oledSpeed.textContent = `${speedKmh} km/h`;
+            metricTargetAngle.textContent = `${targetAngle}°`;
+        }
+
+        // Etkileşim olayları
+        btnAirbrake.addEventListener('click', () => {
+            mode = (mode === 'AIRBRAKE') ? (isManualMode ? 'MANUAL' : 'AUTO') : 'AIRBRAKE';
+            updateUIState();
+        });
+
+        btnDrs.addEventListener('click', () => {
+            mode = (mode === 'DRS') ? (isManualMode ? 'MANUAL' : 'AUTO') : 'DRS';
+            updateUIState();
+        });
+
+        btnAuto.addEventListener('click', () => {
+            isManualMode = !isManualMode;
+            mode = isManualMode ? 'MANUAL' : 'AUTO';
+            if (isManualMode) {
+                btnAuto.textContent = 'MOD: MANUEL (Özel Açı)';
+                btnAuto.className = 'console-btn w-full bg-amber-600 hover:bg-amber-500 text-white font-mono text-xs font-bold py-2.5 px-4 rounded-xl cursor-pointer shadow';
+                manualAngleWrap.classList.remove('hidden');
+            } else {
+                btnAuto.textContent = 'MOD: OTO (Hıza Duyarlı)';
+                btnAuto.className = 'console-btn w-full bg-sky-600 hover:bg-sky-500 text-white font-mono text-xs font-bold py-2.5 px-4 rounded-xl cursor-pointer shadow';
+                manualAngleWrap.classList.add('hidden');
+            }
+            updateUIState();
+        });
+
+        speedSlider.addEventListener('input', (e) => {
+            speedKmh = parseInt(e.target.value, 10);
+            updateUIState();
+        });
+
+        manualAngleSlider.addEventListener('input', (e) => {
+            manualAngle = parseInt(e.target.value, 10);
+            if (mode === 'MANUAL') updateUIState();
+        });
+
+        btnVoltageToggle.addEventListener('click', () => {
+            lmVoltage = (lmVoltage === 6.0) ? 5.0 : 6.0;
+            hdrVoltage.textContent = `${lmVoltage.toFixed(1)} V DC`;
+            pcbLmVolt.textContent = `OUT: ${lmVoltage.toFixed(1)}V`;
+            servoVoltText.textContent = (lmVoltage === 6.0) ? '6.0V (Yüksek Tork)' : '5.0V (Standart)';
+        });
+
+        btnTogglePins.addEventListener('click', () => {
+            pinTableSection.classList.toggle('hidden');
+        });
+
+        // SVG Kinematik Animasyon Döngüsü
+        let dashOffset = 0;
+        const pivotX = 242, pivotY = 102;
+        const localM2X = 298, localM2Y = 116;
+        const servoX = 270, servoY = 218;
+        const hornLen = 28;
+
+        function animate() {
+            // Servo hızına göre yumuşatılmış açı geçişi
+            const speedFactor = (lmVoltage === 6.0) ? 0.16 : 0.10;
+            const diff = targetAngle - currentAngle;
+            currentAngle += diff * speedFactor;
+            if (Math.abs(diff) < 0.05) currentAngle = targetAngle;
+
+            // Kanadı döndür
+            const visualRotDeg = -currentAngle;
+            wingGroup.setAttribute('transform', `rotate(${visualRotDeg.toFixed(2)}, ${pivotX}, ${pivotY})`);
+
+            // M2 mafsal deliğinin dünya koordinatı
+            const rad = visualRotDeg * Math.PI / 180;
+            const dx = localM2X - pivotX;
+            const dy = localM2Y - pivotY;
+            const m2WorldX = pivotX + dx * Math.cos(rad) - dy * Math.sin(rad);
+            const m2WorldY = pivotY + dx * Math.sin(rad) + dy * Math.cos(rad);
+
+            // MG996R servo açısı ve M2 pushrod çizimi
+            const servoAngleDeg = 75 + ((currentAngle - 2) / 40) * 75;
+            const hornEndX = servoX + hornLen * Math.cos(rad * 1.35 - 0.15);
+            const hornEndY = servoY + hornLen * Math.sin(rad * 1.35 - 0.15);
+
+            servoHornLine.setAttribute('x2', hornEndX.toFixed(1));
+            servoHornLine.setAttribute('y2', hornEndY.toFixed(1));
+            hornJointDot.setAttribute('cx', hornEndX.toFixed(1));
+            hornJointDot.setAttribute('cy', hornEndY.toFixed(1));
+
+            m2PushrodLine.setAttribute('x1', hornEndX.toFixed(1));
+            m2PushrodLine.setAttribute('y1', hornEndY.toFixed(1));
+            m2PushrodLine.setAttribute('x2', m2WorldX.toFixed(1));
+            m2PushrodLine.setAttribute('y2', m2WorldY.toFixed(1));
+            wingJointDot.setAttribute('cx', m2WorldX.toFixed(1));
+            wingJointDot.setAttribute('cy', m2WorldY.toFixed(1));
+
+            // Telemetri ve OLED güncellemesi
+            const dispAngle = Math.round(currentAngle);
+            const dispServo = Math.round(servoAngleDeg);
+            const pwmUs = Math.round(1000 + (servoAngleDeg / 180) * 1000);
+            const adcVal = Math.round((currentAngle / 180) * 4095);
+            const errDeg = Math.abs(Math.round(targetAngle - currentAngle));
+
+            // Basit bastırma kuvveti (downforce) hesabı
+            const speedNorm = speedKmh / 320;
+            const angleFactor = 0.25 + (currentAngle / 42) * 0.75;
+            const downforceN = Math.round(1800 * (speedNorm * speedNorm) * angleFactor);
+            const downforcePct = Math.min(100, Math.round((downforceN / 1600) * 100));
+
+            svgAngleText.textContent = `${dispAngle}°`;
+            oledAngle.textContent = `${dispAngle}°`;
+            oledServo.textContent = `${dispServo}° (${pwmUs}µs)`;
+            hdrPwm.textContent = `${pwmUs} µs`;
+            errorReadout.textContent = `${errDeg}°`;
+
+            telWingAngle.textContent = `${dispAngle}°`;
+            telServoAngle.textContent = `${dispServo}°`;
+            telServoUs.textContent = `${pwmUs} µs (MG996R)`;
+            telAdc.textContent = `${adcVal}`;
+            telDownforceVal.textContent = `${downforceN} N`;
+            telDownforceBar.style.width = `${downforcePct}%`;
+
+            // Hava akış çizgileri animasyonu
+            dashOffset -= (speedKmh / 32) + 0.5;
+            const lines = airflowLines.querySelectorAll('line');
+            lines.forEach(l => l.setAttribute('stroke-dashoffset', dashOffset.toFixed(1)));
+
+            requestAnimationFrame(animate);
+        }
+
+        window.onload = function () {
+            updateUIState();
+            animate();
+        };
+    </script>
+</body>
+</html>
